@@ -306,6 +306,10 @@ def parse_args():
     parser.add_argument("--json", "-j", action="store_true", help="JSON output")
     parser.add_argument("--watch", "-w", action="store_true", help="Continuous monitoring")
     parser.add_argument("--interval", "-i", type=int, default=30, help="Check interval in seconds")
+    parser.add_argument("--timeout", "-t", type=int, default=5,
+                        help="HTTP/TCP connect timeout in seconds (default: 5)")
+    parser.add_argument("--rate-limit", type=float, default=0,
+                        help="Minimum seconds between checks (0 = no limit)")
     parser.add_argument("--output", "-o", help="Output file path")
     return parser.parse_args()
 
@@ -313,11 +317,24 @@ def parse_args():
 def main():
     args = parse_args()
 
+    # Apply configurable timeout override to all service probes
+    if args.timeout != 5:
+        for svc in SERVICES:
+            SERVICES[svc]["timeout"] = args.timeout
+        for svc in INFRASTRUCTURE:
+            INFRASTRUCTURE[svc]["timeout"] = args.timeout
+
+    last_check = 0.0
+
     if args.watch:
-        print(f"Continuous monitoring (interval: {args.interval}s). Press Ctrl+C to stop.")
+        print(f"Continuous monitoring (interval: {args.interval}s, timeout: {args.timeout}s). Press Ctrl+C to stop.")
         try:
             while True:
+                now = time.time()
+                if args.rate_limit and (now - last_check) < args.rate_limit:
+                    time.sleep(args.rate_limit - (now - last_check))
                 results = run_health_checks(args.service, args.json)
+                last_check = time.time()
                 if args.json:
                     print(json.dumps(results, indent=2))
                 else:
