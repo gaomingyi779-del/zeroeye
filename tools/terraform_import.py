@@ -94,6 +94,29 @@ SUPPORTED_RESOURCE_TYPES = [
 
 REQUIRED_TERRAFORM_VERSION = ">= 1.0.0"
 
+# Terraform resource names must only contain lowercase letters, digits,
+# and underscores (see terraform.io/docs/internals/resource-addressing).
+# Hyphens and other characters cause state corruption in some providers.
+_VALID_RESOURCE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def validate_resource_name(name: str, resource_type: str = "") -> None:
+    """Raise ValueError if *name* contains characters unsafe for Terraform.
+
+    Terraform identifiers permit only ``[a-z][a-z0-9_]*``.  Hyphens, dots,
+    and uppercase letters are rejected before any state-mutating operation.
+    """
+    if not name:
+        raise ValueError(
+            f"Resource name must not be empty (resource_type={resource_type!r})"
+        )
+    if not _VALID_RESOURCE_NAME_RE.match(name):
+        raise ValueError(
+            f"Resource name {name!r} (resource_type={resource_type!r}) "
+            f"contains invalid characters. Terraform names must match "
+            f"[a-z][a-z0-9_]* — use underscores instead of hyphens."
+        )
+
 # ---------------------------------------------------------------------------
 # DATA MODELS
 # ---------------------------------------------------------------------------
@@ -142,6 +165,19 @@ class TerraformImporter:
             return False
 
     def import_resource(self, resource: ResourceToImport) -> bool:
+        # Validate resource name before any state-mutating operation
+        try:
+            validate_resource_name(resource.resource_name, resource.resource_type)
+        except ValueError as e:
+            logger.error(f"  ✗ {e}")
+            self.results.append({
+                "address": f"{resource.resource_type}.{resource.resource_name}",
+                "resource_id": resource.resource_id,
+                "status": "failed",
+                "error": str(e),
+            })
+            return False
+
         address = f"{resource.resource_type}.{resource.resource_name}"
         cmd = [
             self.terraform_binary, "import",
@@ -492,15 +528,30 @@ def main():
 
     if args.csv:
         resources_to_import = []
+        validation_errors = 0
         with open(args.csv, "r") as f:
             reader = csv.DictReader(f)
             for row in reader:
+                rtype = row.get("type", row.get("resource_type", ""))
+                rname = row.get("name", row.get("resource_name", ""))
+                rid = row.get("id", row.get("resource_id", ""))
+                try:
+                    validate_resource_name(rname, rtype)
+                except ValueError as e:
+                    logger.error(f"CSV validation error: {e}")
+                    validation_errors += 1
+                    continue
                 resources_to_import.append(ResourceToImport(
-                    resource_type=row.get("type", row.get("resource_type", "")),
-                    resource_name=row.get("name", row.get("resource_name", "")),
-                    resource_id=row.get("id", row.get("resource_id", "")),
+                    resource_type=rtype,
+                    resource_name=rname,
+                    resource_id=rid,
                     state_file=row.get("state_file", "terraform.tfstate"),
                 ))
+
+        if validation_errors > 0:
+            logger.warning(
+                f"Skipped {validation_errors} resource(s) with invalid names"
+            )
 
         if not resources_to_import:
             logger.error("No resources found in CSV file")
